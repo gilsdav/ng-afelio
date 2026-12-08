@@ -76,7 +76,51 @@ const DEFAULT_WHITELIST = [
     'github.com',
     '*.github.com',
     'codeload.github.com',
-    'objects.githubusercontent.com'
+    'objects.githubusercontent.com',
+    'pi.dev',
+    'pypi.org',
+    'files.pythonhosted.org',
+    'raw.githubusercontent.com',
+    'repo.maven.apache.org',
+    'repo1.maven.org',
+    'download.java.net',
+    'api.adoptium.net',
+    'cdn.azul.com',
+    'deb.debian.org',
+    'www.debian.org',
+    'release-assets.githubusercontent.com',
+    'dl.google.com',
+    'packages.adoptium.net',
+    'angular-auth-oidc-client.com',
+    'services.gradle.org',
+    'repo.spring.io',
+    'main.vscode-cdn.net',
+    'maven-central.storage-download.googleapis.com',
+    'hub.docker.com',
+    'search.maven.org'
+];
+
+// Noise / telemetry: always refused, never prompted (edit to taste).
+const DEFAULT_BLACKLIST = [
+    '*.doubleclick.net',
+    '*.google-analytics.com',
+    'analytics.google.com',
+    '*.googletagmanager.com',
+    '*.adservice.google.com',
+    '*.hotjar.com',
+    '*.segment.io',
+    '*.mixpanel.com',
+    '*.amplitude.com',
+    '*.bat.bing.com',
+    '*.scorecardresearch.com',
+    '*.facebook.net',
+    'mobile.events.data.microsoft.com',
+    'dbaeumer.gallerycdn.vsassets.io',
+    'pi0.gallerycdn.vsassets.io',
+    'default.exp-tas.com',
+    'dbaeumer.gallery.vsassets.io',
+    'pi0.gallery.vsassets.io',
+    'exp.individual.githubcopilot.com'
 ];
 
 function ensureNetwork() {
@@ -116,7 +160,9 @@ function ensureBlacklist(currentPath) {
     fse.ensureDirSync(gateNetworkDir(currentPath));
     const path = gateBlacklistPath(currentPath);
     if (!fse.existsSync(path)) {
-        fse.writeJsonSync(path, [], { spaces: 2 });
+        fse.writeJsonSync(path, DEFAULT_BLACKLIST, { spaces: 2 });
+        console.log(colors.gray(`  Default blacklist written to ${path} (edit before starting to tweak).`));
+        return true;
     }
     return false;
 }

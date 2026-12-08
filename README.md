@@ -233,6 +233,12 @@ ng-keyes ai network watch             # interactive prompt for non-whitelisted h
 No answer in 30s = denied. Every request, prompt and outcome is audited in
 `.devcontainer/network/events.jsonl`.
 
+**Defaults**: when the files do not exist yet they are seeded with a built-in
+list — a whitelist of package/toolchain hosts (npm, GitHub, PyPI, Maven,
+Debian, VS Code CDN, ...) and a blacklist of telemetry/analytics hosts. Both
+live in `.devcontainer/network/` and are never overwritten once created, so
+edit them freely (`ai network allow/deny` does the same without hand-editing).
+
 **Typical setup** (e.g. corporate GitLab behind a proxy + internal CA):
 
 ```bash
