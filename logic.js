@@ -4,7 +4,7 @@ const { spawn } = require('child_process');
 const { colors } = require('./theme');
 const fs = require('fs');
 const fse = require('fs-extra');
-const { join, basename, dirname } = require('path');
+const { join, basename, dirname, resolve, win32 } = require('path');
 const { watchTree } = require('watch');
 
 // const cli = require('@angular/cli');
@@ -337,18 +337,62 @@ const devcontainerConfigDigest = () => {
     return fse.readJsonSync(target)['keyesAI.configDigest'] || null;
 };
 
-const containerDigestFromRunning = () => {
-    const { execSync } = require('child_process');
-    const ids = execSync(
-        'docker ps --filter label=devcontainer.local_folder="' + currentPath + '" --format "{{.ID}}"',
-        { encoding: 'utf8' }
-    ).trim().split('\n').filter(Boolean);
-    if (!ids.length) return null;
-    const out = execSync(
-        `docker inspect ${ids[0]} --format "{{range .Config.Env}}{{println .}}{{end}}"`,
-        { encoding: 'utf8' }
+// The devcontainer CLI and the VS Code extension label containers with
+// "devcontainer.local_folder" = workspace folder. That value cannot be matched
+// with an exact `--filter label=...` from process.cwd():
+//  - on Windows the drive letter is lowercased and separators normalized
+//    (see @devcontainers/cli's label helper),
+//  - directory casing may differ from what the OS reports.
+// So we filter on the label's presence and compare the paths ourselves, and
+// we pass arguments as an array (never through cmd.exe) so Windows
+// backslashes and the quoted Go template are not mangled by the shell.
+const DOCKER_FOLDER_LABEL = 'devcontainer.local_folder';
+
+const normalizeFolderLabel = (p) => {
+    if (process.platform === 'win32') {
+        return win32.normalize(p).replace(/[\\/]+$/, '').toLowerCase();
+    }
+    return resolve(p).replace(/\/+$/, '') || '/';
+};
+
+const isSameFolderLabel = (labelValue) =>
+    Boolean(labelValue) && normalizeFolderLabel(labelValue) === normalizeFolderLabel(currentPath);
+
+// Rows ({ id, fields }) of this project's devcontainers (running, or all with
+// `all`), matched on the local_folder label. `format` is appended after the id
+// and the label, separated by tabs.
+const projectContainers = ({ all = false, format = '{{.ID}}' } = {}) => {
+    const { execFileSync } = require('child_process');
+    const args = ['ps'];
+    if (all) args.push('-a');
+    args.push(
+        '--filter', 'label=' + DOCKER_FOLDER_LABEL,
+        '--format', `{{.ID}}\t{{.Label "${DOCKER_FOLDER_LABEL}"}}\t${format}`
     );
-    const line = out.split('\n').find((l) => l.startsWith('KEYES_AI_CONFIG_DIGEST='));
+    let out = '';
+    try {
+        out = execFileSync('docker', args, { encoding: 'utf8' });
+    } catch (err) {
+        if (err.code === 'ENOENT') return []; // docker missing (checked earlier)
+        throw err;
+    }
+    // Split on \r?\n: docker.exe on Windows may emit CRLF.
+    return out.split(/\r?\n/).filter(Boolean)
+        .map((line) => line.split('\t'))
+        .filter(([, label]) => isSameFolderLabel(label))
+        .map(([id, , ...fields]) => ({ id, fields }));
+};
+
+const projectContainerIds = (all = false) => projectContainers({ all }).map((c) => c.id);
+
+const containerDigestFromRunning = () => {
+    const ids = projectContainerIds();
+    if (!ids.length) return null;
+    const out = require('child_process').execFileSync(
+        'docker', ['inspect', ids[0], '--format', '{{range .Config.Env}}{{println .}}{{end}}'],
+        { encoding: 'utf8' }
+    ).trim();
+    const line = out.split(/\r?\n/).find((l) => l.startsWith('KEYES_AI_CONFIG_DIGEST='));
     return line ? line.split('=')[1] : null;
 };
 
@@ -360,12 +404,7 @@ const isContainerConfigStale = (expectedDigest) => {
 };
 
 const stopAiContainer = async () => {
-    const { execSync } = require('child_process');
-    const ids = execSync(
-        'docker ps -a --filter label=devcontainer.local_folder="' + currentPath + '" --format "{{.ID}}"',
-        { encoding: 'utf8' }
-    ).trim().split('\n').filter(Boolean);
-    for (const id of ids) {
+    for (const id of projectContainerIds(true)) {
         await pexec('docker', ['stop', id]);
     }
 };
@@ -376,11 +415,7 @@ const stopAiContainer = async () => {
 // update-ca-certificates; the marked append fallback covers minimal images.
 const installCaInContainer = async () => {
     if (!gateClient.resolveCaBundle(currentPath)) return;
-    const { execSync } = require('child_process');
-    const ids = execSync(
-        'docker ps --filter label=devcontainer.local_folder="' + currentPath + '" --format "{{.ID}}"',
-        { encoding: 'utf8' }
-    ).trim().split('\n').filter(Boolean);
+    const ids = projectContainerIds();
     if (!ids.length) return;
     const script = [
         '[ -f /etc/pki/ca-bundle.pem ] || exit 0',
@@ -585,14 +620,7 @@ const aiStart = async () => {    console.log(colors.blue('Checking prerequisites
     }
 };
 
-const isContainerRunning = () => {
-    const { execSync } = require('child_process');
-    const ids = execSync(
-        'docker ps --filter label=devcontainer.local_folder="' + currentPath + '" --format "{{.ID}}"',
-        { encoding: 'utf8' }
-    ).trim().split('\n').filter(Boolean);
-    return ids.length > 0;
-};
+const isContainerRunning = () => projectContainerIds().length > 0;
 
 const aiExec = async (cmdArgs) => {
     await checkDocker();
@@ -627,11 +655,7 @@ const aiShell = async () => {
 
 const aiStatus = async () => {
     await checkDocker();
-    const { execSync } = require('child_process');
-    const rows = execSync(
-        'docker ps -a --filter label=devcontainer.local_folder="' + currentPath + '" --format "{{.ID}}\t{{.State}}\t{{.Status}}"',
-        { encoding: 'utf8' }
-    ).trim().split('\n').filter(Boolean);
+    const rows = projectContainers({ all: true, format: '{{.State}}\t{{.Status}}' });
 
     if (!rows.length) {
         console.log(`\n${colors.yellow('✖')} No devcontainer for this folder (${colors.cyan(currentPath)}).`);
@@ -648,8 +672,7 @@ const aiStatus = async () => {
         console.log(colors.gray(`  Restart it with: ng-keyes ai start\n`));
     }
 
-    for (const row of rows) {
-        const [id, state, status] = row.split('\t');
+    for (const { id, fields: [state, status] } of rows) {
         if (state === 'running') {
             console.log(`\n${colors.green('✔')} Devcontainer ${colors.green('running')}`);
         } else {
@@ -664,15 +687,11 @@ const aiStatus = async () => {
 
 const aiStop = async () => {
     await checkDocker();
-    const { execSync } = require('child_process');
     // The devcontainer CLI has no "stop" command (stopping is the job of the
     // VS Code extension). But it labels the containers it creates with
     // "devcontainer.local_folder" = workspace folder path, so we target the
     // container through that label and stop it with docker.
-    const ids = execSync(
-        'docker ps -a --filter label=devcontainer.local_folder="' + currentPath + '" --format "{{.ID}}"',
-        { encoding: 'utf8' }
-    ).trim().split('\n').filter(Boolean);
+    const ids = projectContainerIds(true);
 
     if (!ids.length) {
         throw new Error(
@@ -690,11 +709,7 @@ const aiStop = async () => {
 
 const aiRm = async (force) => {
     await checkDocker();
-    const { execSync } = require('child_process');
-    const ids = execSync(
-        'docker ps -a --filter label=devcontainer.local_folder="' + currentPath + '" --format "{{.ID}}"',
-        { encoding: 'utf8' }
-    ).trim().split('\n').filter(Boolean);
+    const ids = projectContainerIds(true);
 
     if (!ids.length) {
         throw new Error(`No devcontainer found for ${currentPath}. Nothing to remove.`);
@@ -702,7 +717,11 @@ const aiRm = async (force) => {
 
     for (const id of ids) {
         if (!force) {
-            const state = execSync(`docker inspect ${id} --format '{{.State.Status}}'`, { encoding: 'utf8' }).trim();
+            // execFileSync, not execSync: single quotes are not quoting
+            // characters in cmd.exe, the format would keep them on Windows.
+            const state = require('child_process')
+                .execFileSync('docker', ['inspect', id, '--format', '{{.State.Status}}'], { encoding: 'utf8' })
+                .trim();
             if (state === 'running') {
                 throw new Error(
                     `Container ${id} is still running.\n` +

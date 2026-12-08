@@ -69,7 +69,19 @@ const runAction = (action) => async (...args) => {
     if (error?.stack && !String(message).includes('devcontainer.js')) {
       // The first frames of ng-keyes are useless; show the rest of the stack
       // so third-party failures (e.g. devcontainer CLI) are diagnosable.
-      const frames = error.stack.split('\n').slice(1).filter((l) => !l.includes('/ng-keyes/') && !l.includes('/workspace/logic') && !l.includes('/workspace/index'));
+      // Compare with forward slashes: stack frames use backslashes on Windows.
+      const isInternalFrame = (line) => {
+        const normalized = line.replace(/\\/g, '/');
+        return normalized.includes('node:internal/')
+          || normalized.includes('/ng-keyes/') || normalized.includes('/ng-afelio/')
+          || normalized.includes('/workspace/logic') || normalized.includes('/workspace/index');
+      };
+      // With a multi-line message, the message itself spans several stack
+      // lines: start at the first real frame ("    at ...").
+      const stackLines = String(error.stack).split('\n');
+      const firstFrame = stackLines.findIndex((l) => /^\s+at\s/.test(l));
+      const frames = (firstFrame === -1 ? [] : stackLines.slice(firstFrame))
+        .filter((l) => !isInternalFrame(l));
       if (frames.length) console.error(colors.gray(frames.slice(0, 12).join('\n')));
     }
     process.exitCode = 1;
